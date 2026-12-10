@@ -9,7 +9,7 @@
 > Owner: Tashfeen  
 > Source of truth: the code and tests in `read-better` and `what-changed`; discrepancies with README, SKILL, or FOUNDING claims are recorded in the status ledger.
 
-## 0. Status & Proposed Next Steps (updated 2026-08-15)
+## 0. Status & Proposed Next Steps (updated 2026-12-10)
 
 **Where things stand.** Four batches have landed through the
 Terra-implements / Sol-signs-off / Claud-orchestrates pipeline since this
@@ -23,23 +23,28 @@ spec was drafted:
 | 4 | 2026-08-15 | Connector hardening: recorded fixtures, 11 behavior tests, cursor proofs — zero production changes needed | 66 wc |
 
 Every original P1 in §5 is now ✅ except the three items below. Both repos
-are private on GitHub (`tashfeenm/read-better`, `tashfeenm/what-changed`).
+are public on GitHub (`tashfeenm/read-better`, `tashfeenm/what-changed`).
 
 **Remaining, in proposed order:**
 
-1. **Batch 5 (proposed): Jira changelog ingestion + exact-change
+1. **Batch 5b (proposed 2026-12-10, prioritized by Tashfeen): review
+   page** — `what-changed review <base>..<head>` renders a self-contained
+   HTML page of a Markdown change set for non-technical reviewers, with
+   comments exported as a checklist. Independent of Batch 5; full brief
+   in §4.10.
+2. **Batch 5 (proposed): Jira changelog ingestion + exact-change
    provenance** — one coherent brief closing the last two design-flavored
    P1s: ingest Jira's bulk changelog endpoint (upstream-native deltas
    instead of snapshot inference where available) and deep-link cards to
    the specific comment/changelog entry rather than the issue page.
-2. **Live API validation** — needs Tashfeen (GitHub PAT; later a Jira
+3. **Live API validation** — needs Tashfeen (GitHub PAT; later a Jira
    instance). All behavior is recorded-fixture-proven; one real `sync`
    closes the final credibility gap. Pairs well with recording a demo GIF.
-3. **Merkle/subtree hashes — recommend formal descope.** FOUNDING §6
+4. **Merkle/subtree hashes — recommend formal descope.** FOUNDING §6
    promises them; nothing at current file sizes needs them
    (payload-level content addressing already gives cheap no-ops). Proposal:
    amend FOUNDING to "deferred until a measured perf case", drop from P1.
-4. **Then P2 breadth**, roughly in value order: Confluence connector
+5. **Then P2 breadth**, roughly in value order: Confluence connector
    (cheap on the hardened base), CI workflows (both repos), Salesforce /
    Service Cloud connector, npm publish prep, MCP facade, dashboard,
    `store_content` redaction knob, retry/backoff, usage learning.
@@ -909,6 +914,169 @@ The current fixture produces five Jira changes and three GitHub changes:
 
 No model or API token is involved.
 
+### 4.10 Review page (Batch 5b — proposed, not built)
+
+**Problem.** Writers keep docs-as-code in Git; non-technical reviewers
+(SMEs) cannot review in GitHub/GitLab and ask for a `.docx` copy — a
+second, drifting artifact. **Goal:** one self-contained HTML page,
+generated from Git, that shows the rendered draft with additions, removals,
+and edits marked, lets the reviewer leave comments, and exports those
+comments as a Markdown checklist the writer works through. Git stays the
+source of truth; the page is disposable and regenerated, never maintained.
+
+**Audience and scope decisions (Tashfeen, 2026-12-10):** reviewers are
+internal; a comment checklist is sufficient (no PR-comment import, no
+server). Markdown only in v1.
+
+#### 4.10.1 Findings that shape the work
+
+| Question | Finding | Consequence |
+|---|---|---|
+| Do markdown blocks carry source lines? | No. `src/codecs/markdown.js` drops line positions. | read-better change (R1). Safe: `fingerprint()` hashes only type, content, `meta`, and `STRUCTURAL_FIELDS`, so a new top-level field leaves ids and hashes untouched. |
+| Can read-better render HTML? | No. `render.js` renders blocks to Markdown only. | New HTML renderer in what-changed (W4), zero new runtime deps. |
+| Is `blockDiff` enough for a full-page view? | No. Ops omit unchanged blocks and carry no ids or positions. | Split matching from op formatting (W2); add alignment (W3). |
+| Inline Markdown? | Kept as raw text inside blocks (§3.3). | Renderer parses a small inline subset itself (W4). |
+
+#### 4.10.2 Work items
+
+**R1 — read-better: source line ranges.** Every block from the markdown
+codec gets `lines: [start, end]` (1-based, inclusive, original file lines,
+frontmatter included). Top-level field — never in `meta`, never added to
+`STRUCTURAL_FIELDS`. Document in §2.1 as optional, codec-provided,
+non-identity. Acceptance: ids and hashes byte-identical to pre-change for
+every markdown fixture (golden test); correct ranges for headings, fences
+(incl. unterminated), tables, lists with continuation and nested items,
+quotes, rules, multi-line paragraphs, frontmatter, CRLF input.
+
+**W1 — Git input.** `src/review/git.js`. Resolve refs with
+`git rev-parse --verify <ref>^{commit}`; list files with
+`git diff --name-status -M <base> [<head>] -- <paths…>`, keep
+`.md`/`.markdown`; read content with `git show <ref>:<path>`, or the
+filesystem when head is the working tree. All git calls via
+`execFileSync` with an argument array (no shell); refs beginning with `-`
+rejected; `--` always separates paths. Statuses: modified, added (all
+blocks added), deleted (all removed), renamed (diffed old→new, labelled
+"renamed from …"). Not a Git repo / bad ref / no matching files → clear
+error, non-zero exit.
+
+**W2 — Refactor `blockDiff` into match + format.** Extract
+`matchBlocks(a, b)` → `{ pairs: [{ old, new, status: 'same'|'changed' }], moved: Set<newId>, removed, added }`
+using the existing logic unchanged (same-id/different-hash, similarity
+re-pairing ≥ 0.4 for content ids, LCS moves). `blockDiff` becomes a
+formatter over it. Acceptance: every existing test and fixture golden pair
+produces identical ops.
+
+**W3 — `alignBlocks(a, b)`.** Ordered rows for page layout, in B order,
+each `{ status: 'unchanged'|'changed'|'added'|'removed'|'moved', before?, after? }`
+(`moved` may coexist with `changed`). A removed block is placed directly
+after the row holding its nearest preceding A-neighbour that survived
+(file start if none). Properties tested: every block of A and B appears
+exactly once; identical inputs → all `unchanged`; deterministic.
+
+**W4 — HTML renderer.** `src/review/html.js`, no new runtime deps.
+- Blocks: heading, paragraph, code, quote, list (flattened nested items
+  re-indented from the `\n  - ` convention), tasks (checkbox glyphs,
+  not inputs), table, rule, frontmatter (collapsed `<details>` "Page
+  metadata").
+- Inline subset: code spans, links, `**strong**`, `*em*`/`_em_`, images
+  as `[image: alt]` text (relative images cannot resolve in a standalone
+  file). Escape first, then format. Raw HTML in Markdown is shown as
+  escaped text. Link targets allowed: `http(s):`, `mailto:`, `#…`,
+  relative paths; anything else (`javascript:`, `data:` …) renders as
+  plain text.
+- Changed prose blocks (paragraph, heading, quote): word diff (W5) shown
+  as `<ins>`/`<del>`. Lists/tasks: item-level LCS; unpaired items
+  shown added/removed, paired-but-different items word-diffed. Tables:
+  same row count → cell-level highlights; otherwise old table struck
+  through, new table marked added. Code: line-level diff.
+- Moved blocks: badge "Moved" at the new position.
+- Not colour-only: `<ins>` underlined, `<del>` struck through, plus
+  visually hidden "Added:" / "Removed:" text for screen readers.
+
+**W5 — Word diff.** `wordDiff(before, after)` → runs of
+`{ op: 'same'|'ins'|'del', text }`. Tokenizer keeps inline constructs
+atomic (a link, code span, or emphasis run is one token) so markup is never
+split across `<ins>`/`<del>`; otherwise words, whitespace, punctuation.
+Concatenating `same+del` reproduces `before` and `same+ins` reproduces
+`after` exactly. Above 2,000 tokens a side, fall back to whole-block
+before/after.
+
+**W6 — Page and comments.**
+- Single file: inline CSS and JS, no network requests. CSP meta:
+  `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-…'`
+  (hash computed at build), `img-src` absent.
+- Header: title (`--title`, default repo name), base→head short SHAs and
+  head commit subject (or "working tree"), generation time, counts per
+  status. Legend. Side panel: files → changed blocks by label, as jump
+  links. Toggle "Show only changes" collapses unchanged runs into an
+  expandable "N unchanged blocks" row. Print stylesheet.
+- Every rendered block, removed ones included, has a "Comment" button.
+  If the reviewer has text selected inside that block, the selection is
+  attached as a quote. Reviewer name asked once.
+- Comments persist in `localStorage` under a review id
+  (`sha256(baseSha + headSha + paths)`), so reopening the same file
+  restores them. Footer note: comments live only in this browser until
+  sent.
+- Export: "Copy comments" (clipboard) and "Download comments (.md)",
+  each showing the count. `beforeunload` warning when there are comments
+  added since the last export.
+- Block metadata (file, lines, nearest preceding heading, status) is
+  embedded as `<script type="application/json">` with `<` escaped as
+  `<`.
+- The export formatter is a pure function in `src/review/export.js`,
+  unit-tested in Node and embedded in the page via `Function.prototype.toString`.
+
+Export format:
+
+```markdown
+# Review comments: <title>
+Reviewer: <name> · <date> · <baseSha> → <headSha|working tree>
+
+## docs/install.md
+- [ ] L42–45 · §Prerequisites · changed: Port should be 8443, not 8080.
+  > "listens on port 8080"
+- [ ] base L71 · §Upgrade · removed: Please keep this warning.
+```
+
+Lines come from head; removed blocks cite base lines, prefixed `base`.
+
+**W7 — CLI and skill.**
+`what-changed review <base>[..<head>] [paths…] [--out <file>] [--title <text>]`.
+Omitted head = working tree (git-diff semantics). Default `--out`:
+`review-<baseShort>-<headShort|wt>.html`. Prints the output path and
+counts. `SOURCE_DATE_EPOCH` overrides the generation time, so output is
+byte-deterministic in tests. SKILL.md gains a "make a review copy" section.
+Command name and default filename are proposals; Tashfeen owns naming.
+
+#### 4.10.3 Acceptance tests
+
+- R1 golden ids/hashes; line ranges per block type.
+- W2 identical ops on all existing tests and golden pairs.
+- W3 coverage, placement, and determinism properties.
+- W5 reconstruction property; atomic inline tokens; size-cap fallback.
+- W4/W6 security: `<script>`, `</script>` inside code and JSON data,
+  `javascript:` links, raw HTML, attribute-breaking quotes — all inert;
+  CSP present and matching the script hash; no `src=`/`href=` to an
+  external origin except author-written `<a>` links.
+- W1 temporary-repo fixture: modified, added, deleted, renamed, non-md
+  ignored, working-tree mode, path with spaces, bad ref, `-`-prefixed ref
+  rejected, outside a repo.
+- W6 export formatter: grouping by file, line ranges, base-line removed
+  case, quotes, empty export.
+- W7 CLI usage errors; deterministic output under `SOURCE_DATE_EPOCH`.
+- Manual: open the generated page in a browser, add, reload, and export
+  comments.
+
+#### 4.10.4 Out of scope for v1
+
+PR-comment import; hosted or shared live comments; formats other than
+Markdown (MDX, AsciiDoc, RST); resolving includes, snippets, or variables;
+relative images; CommonMark completeness. The markdown codec's existing
+limits (§3.3: setext headings, indented code, HTML blocks, flattened
+nesting, renumbered ordered lists) show up as rendering-fidelity limits
+in the page. If reviewers hit them, the follow-up is a codec-fidelity
+batch, weighed against the zero-dependency stance.
+
 ## 5. Status ledger
 
 Legend:
@@ -994,6 +1162,7 @@ This framework adds exact provenance, transactional ingestion, fingerprint compl
 
 | Feature | Priority | Required result |
 |---|---:|---|
+| Review page (Batch 5b) | P1 (proposed) | §4.10: `review` verb, Markdown line ranges in read-better, aligned block view, word diff, self-contained HTML with exportable comment checklist. |
 | Confluence connector | P2 | Cursor-paginated tracked pages and historical ADF body comparison. |
 | Salesforce connector | P2 | Service Cloud Cases first; Connected App plus OAuth device flow. |
 | Tracked Figma connector | P2 | File/version acquisition, node/version provenance, and cursor strategy. |
