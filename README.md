@@ -34,6 +34,40 @@ Formats auto-detect via the sibling library
 Figma files, OpenAPI/Postman, Playwright a11y snapshots — plus structural
 value diff for plain JSON/YAML. Mixed formats refuse loudly.
 
+## Review page: show a docs change to someone who doesn't read diffs
+
+Docs live in Git, but the subject-matter expert who has to check them
+doesn't use GitHub — so someone exports a Word file, and now there are two
+copies. Instead, generate one HTML page straight from Git:
+
+```bash
+what-changed review main..my-branch docs/        # between two revisions
+what-changed review main...my-branch             # the pull-request view (from the merge base)
+what-changed review main                         # main vs. your uncommitted files
+# review: 3 files, 8 changed, 4 added, 4 removed, 1 moved
+# wrote /…/review-1c93b3d-7025758.html
+```
+
+The reviewer opens the file in any browser and sees the rendered document
+with added text underlined in green, removed text struck through in red,
+and edited paragraphs, list items, table cells, and code lines marked word
+by word. They click **Comment** on any block, then **Send comments back**
+to copy or download a checklist:
+
+```markdown
+## docs/install.md
+- [ ] L42–45 · §Prerequisites · changed: Port should be 8443, not 8080.
+  > "listens on port 8080"
+- [ ] base L71 · §Upgrade · removed: Please keep this warning.
+```
+
+The page is a single self-contained file: no server, no account, no
+network requests (a strict Content-Security-Policy enforces it), and raw
+HTML in your Markdown is shown as text, never run. Comments stay in the
+reviewer's browser until they send them. Git stays the source of truth —
+regenerate the page rather than editing it. Markdown only for now;
+`--out` and `--title` set the file name and heading.
+
 ## Tracked mode (BYOT — bring your own token)
 
 ```bash
@@ -76,8 +110,8 @@ planned, and aged snapshot payloads are garbage-collected on every sync.
 ## Status
 
 Working prototype: core store + differs + lenses + change cards, GitHub and
-Jira Cloud connectors, ad-hoc multi-format diff, GC, fixture golden corpus,
-CLI + SKILL.md. Next: Confluence and Salesforce (Service Cloud cases)
+Jira Cloud connectors, ad-hoc multi-format diff, captured labels, Git →
+HTML review pages, GC, fixture golden corpus, CLI + SKILL.md. Next: Confluence and Salesforce (Service Cloud cases)
 connectors, Playwright/Postman captured-mode labels, MCP facade, dashboard.
 
 MIT.

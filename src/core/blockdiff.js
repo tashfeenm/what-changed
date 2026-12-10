@@ -3,20 +3,28 @@
 // stable IDs); this file is pure comparison — identity matching, similarity
 // re-pairing of edits, LCS move detection. Moved here from the codec repo:
 // reading is read-better's job, answering "what changed?" is ours.
+// matchBlocks decides; blockDiff and alignBlocks are two views of it.
 import { contentOf, labelOf } from 'read-better';
 
 /**
- * Diff two canonical block arrays.
- * Returns ops: { op: 'added'|'removed'|'changed'|'moved', type, label,
- *                before?, after?, summary }.
+ * Decide which blocks of A and B are the same thing. Pure matching, no
+ * presentation — blockDiff (change ops) and alignBlocks (full-document
+ * layout) are both views over this one answer, so they can never disagree.
+ *
+ * Returns:
+ *   pairs   — [{ old, new, status: 'same'|'changed', via: 'id'|'similarity' }]
+ *             id pairs first (B order), then similarity re-pairs (A order).
+ *   removed — A blocks with no counterpart (A order).
+ *   added   — B blocks with no counterpart (B order).
+ *   moved   — B blocks whose id survived but whose relative order broke.
  */
-export function blockDiff(blocksA, blocksB) {
+export function matchBlocks(blocksA, blocksB) {
   const idsA = new Map(blocksA.map((blk, i) => [blk.id, { blk, i }]));
   const idsB = new Map(blocksB.map((blk, i) => [blk.id, { blk, i }]));
 
   let removed = blocksA.filter((blk) => !idsB.has(blk.id));
   let added = blocksB.filter((blk) => !idsA.has(blk.id));
-  const ops = [];
+  const pairs = [];
 
   // Same identity, different fingerprint → the block changed in place. This
   // is the only way edits surface in native-id formats (Figma nodes,
@@ -25,16 +33,8 @@ export function blockDiff(blocksA, blocksB) {
     const prev = idsA.get(id);
     if (!prev) continue;
     const oldBlock = prev.blk;
-    if ((oldBlock.hash ?? contentOf(oldBlock)) !== (newBlock.hash ?? contentOf(newBlock))) {
-      ops.push({
-        op: 'changed',
-        type: newBlock.type,
-        label: labelOf(newBlock),
-        before: contentOf(oldBlock),
-        after: contentOf(newBlock),
-        summary: changeSummary(oldBlock, newBlock),
-      });
-    }
+    const same = (oldBlock.hash ?? contentOf(oldBlock)) === (newBlock.hash ?? contentOf(newBlock));
+    pairs.push({ old: oldBlock, new: newBlock, status: same ? 'same' : 'changed', via: 'id' });
   }
 
   // Pair up edits: same type, most-similar content above threshold. ONLY for
@@ -51,19 +51,44 @@ export function blockDiff(blocksA, blocksB) {
       if (score >= 0.4 && (!best || score > best.score)) best = { newBlock, score };
     }
     if (best) {
-      ops.push({
-        op: 'changed',
-        type: oldBlock.type,
-        label: labelOf(best.newBlock),
-        before: contentOf(oldBlock),
-        after: contentOf(best.newBlock),
-        summary: changeSummary(oldBlock, best.newBlock),
-      });
+      pairs.push({ old: oldBlock, new: best.newBlock, status: 'changed', via: 'similarity' });
       removed = removed.filter((blk) => blk !== oldBlock);
       added = added.filter((blk) => blk !== best.newBlock);
     }
   }
 
+  // Moves: ids present in both docs whose relative order broke. Blocks on the
+  // longest common subsequence of shared ids kept their order; the rest moved.
+  const sharedA = blocksA.filter((blk) => idsB.has(blk.id)).map((blk) => blk.id);
+  const sharedB = blocksB.filter((blk) => idsA.has(blk.id)).map((blk) => blk.id);
+  const stable = new Set(lcs(sharedA, sharedB));
+  const moved = sharedB.filter((id) => !stable.has(id)).map((id) => idsB.get(id).blk);
+
+  return { pairs, removed, added, moved };
+}
+
+/**
+ * Diff two canonical block arrays.
+ * Returns ops: { op: 'added'|'removed'|'changed'|'moved', type, label,
+ *                before?, after?, summary }.
+ */
+export function blockDiff(blocksA, blocksB) {
+  const { pairs, removed, added, moved } = matchBlocks(blocksA, blocksB);
+  const ops = [];
+
+  for (const pair of pairs) {
+    if (pair.status !== 'changed') continue;
+    ops.push({
+      op: 'changed',
+      // Similarity re-pairs have always reported the OLD block's type; the
+      // two are equal by construction, but keep the historical field source.
+      type: pair.via === 'id' ? pair.new.type : pair.old.type,
+      label: labelOf(pair.new),
+      before: contentOf(pair.old),
+      after: contentOf(pair.new),
+      summary: changeSummary(pair.old, pair.new),
+    });
+  }
   for (const blk of removed) {
     ops.push({ op: 'removed', type: blk.type, label: labelOf(blk), before: contentOf(blk),
       summary: `${labelOf(blk)} removed` });
@@ -72,20 +97,67 @@ export function blockDiff(blocksA, blocksB) {
     ops.push({ op: 'added', type: blk.type, label: labelOf(blk), after: contentOf(blk),
       summary: `${labelOf(blk)} added` });
   }
-
-  // Moves: ids present in both docs whose relative order broke. Blocks on the
-  // longest common subsequence of shared ids kept their order; the rest moved.
-  const sharedA = blocksA.filter((blk) => idsB.has(blk.id)).map((blk) => blk.id);
-  const sharedB = blocksB.filter((blk) => idsA.has(blk.id)).map((blk) => blk.id);
-  const stable = new Set(lcs(sharedA, sharedB));
-  for (const id of sharedB) {
-    if (!stable.has(id)) {
-      const { blk } = idsB.get(id);
-      ops.push({ op: 'moved', type: blk.type, label: labelOf(blk), summary: `${labelOf(blk)} moved` });
-    }
+  for (const blk of moved) {
+    ops.push({ op: 'moved', type: blk.type, label: labelOf(blk), summary: `${labelOf(blk)} moved` });
   }
 
   return ops;
+}
+
+/**
+ * Lay out BOTH documents as one ordered sequence — the shape a full-page
+ * review view needs (blockDiff only lists what changed, with no positions).
+ *
+ * Rows follow B's order. Each row:
+ *   { status: 'unchanged'|'changed'|'added'|'removed', moved: boolean,
+ *     before?: Block, after?: Block }
+ * `moved` may accompany 'unchanged' or 'changed' (it describes position, not
+ * content). A removed block sits directly after the row of its nearest
+ * preceding A-neighbour that survived IN PLACE (a neighbour that moved away
+ * is a misleading anchor), or at the top when there is none. Every block of
+ * A and of B appears in exactly one row.
+ */
+export function alignBlocks(blocksA, blocksB) {
+  const { pairs, removed, moved } = matchBlocks(blocksA, blocksB);
+  const pairByNew = new Map(pairs.map((pair) => [pair.new, pair]));
+  const pairByOld = new Map(pairs.map((pair) => [pair.old, pair]));
+  const movedSet = new Set(moved);
+  const removedSet = new Set(removed);
+
+  // Anchor each removed block: walk back through A to a stable survivor.
+  const START = Symbol('start');
+  const removedAfter = new Map();
+  let anchor = START;
+  for (const blk of blocksA) {
+    if (removedSet.has(blk)) {
+      if (!removedAfter.has(anchor)) removedAfter.set(anchor, []);
+      removedAfter.get(anchor).push(blk);
+      continue;
+    }
+    const pair = pairByOld.get(blk);
+    if (pair && !movedSet.has(pair.new)) anchor = pair.new;
+  }
+
+  const rows = [];
+  const emitRemoved = (key) => {
+    for (const blk of removedAfter.get(key) ?? []) rows.push({ status: 'removed', moved: false, before: blk });
+  };
+  emitRemoved(START);
+  for (const blk of blocksB) {
+    const pair = pairByNew.get(blk);
+    if (pair) {
+      rows.push({
+        status: pair.status === 'same' ? 'unchanged' : 'changed',
+        moved: movedSet.has(blk),
+        before: pair.old,
+        after: blk,
+      });
+    } else {
+      rows.push({ status: 'added', moved: false, after: blk });
+    }
+    emitRemoved(blk);
+  }
+  return rows;
 }
 
 function changeSummary(oldBlock, newBlock) {
@@ -137,7 +209,7 @@ function metaSummary(oldMeta, newMeta) {
 }
 
 /** Word-set Jaccard similarity — cheap and good enough to pair edits. */
-function similarity(a, b) {
+export function similarity(a, b) {
   const setA = new Set(a.toLowerCase().split(/\W+/).filter(Boolean));
   const setB = new Set(b.toLowerCase().split(/\W+/).filter(Boolean));
   if (!setA.size && !setB.size) return 1;

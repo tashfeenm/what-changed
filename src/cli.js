@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // what-changed CLI — one of the doors over the same core (FOUNDING.md §9).
-// Commands: sync | report | diff | capture | captures | mark-seen | mute | watch | unwatch | demo
-import { existsSync, readFileSync } from 'node:fs';
+// Commands: sync | report | diff | review | capture | captures | mark-seen | mute | watch | unwatch | demo
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,6 +17,7 @@ import {
 } from './core/store.js';
 import { diffFiles } from './diff-files.js';
 import { captureFile, diffLabels } from './capture.js';
+import { buildReview, ReviewInputError } from './review/index.js';
 import { toCard, renderDigest } from './core/cards.js';
 import { ingestFixtureFile } from './connectors/fixture.js';
 import * as github from './connectors/github.js';
@@ -162,6 +163,30 @@ function cmdDiffLabels(labelA, labelB, { series = null, json = false } = {}) {
   printDiffOps(ops, { json });
 }
 
+function cmdReview(range, paths, { out = null, title = null } = {}) {
+  let review;
+  try {
+    review = buildReview({ range, paths, title });
+  } catch (error) {
+    if (error instanceof ReviewInputError) fail(`review: ${error.message}`);
+    throw error;
+  }
+  const headName = review.head.worktree ? 'wt' : review.head.short;
+  const target = resolve(process.cwd(), out ?? `review-${review.base.short}-${headName}.html`);
+  try {
+    writeFileSync(target, review.html);
+  } catch (error) {
+    fail(`review: cannot write ${target} (${error.code ?? error.message})`);
+  }
+  const { stats } = review;
+  const parts = ['changed', 'added', 'removed', 'moved'].filter((kind) => stats[kind]).map((kind) => `${stats[kind]} ${kind}`);
+  console.log(`review: ${review.files} file${review.files === 1 ? '' : 's'}, ${parts.join(', ') || 'no block changes'}`);
+  if (review.unchangedFiles.length) {
+    console.log(`skipped ${review.unchangedFiles.length} file${review.unchangedFiles.length === 1 ? '' : 's'} with only spacing or line-wrap changes`);
+  }
+  console.log(`wrote ${target}`);
+}
+
 function optionValues(args, flag, count, usage) {
   const indexes = args.reduce((found, value, index) => value === flag ? [...found, index] : found, []);
   if (!indexes.length) return null;
@@ -230,6 +255,15 @@ switch (cmd) {
     cmdDiffFiles(paths[0], paths[1], { json: rest.includes('--json'), format });
     break;
   }
+  case 'review': {
+    const usage = 'Usage: what-changed review <base>[..<head>] [paths…] [--out <file>] [--title <text>]';
+    const out = optionValues(rest, '--out', 1, usage);
+    const title = optionValues(rest, '--title', 1, usage);
+    const positional = positionalArgs(rest, { '--out': 1, '--title': 1 }, usage);
+    if (!positional.length) fail(usage);
+    cmdReview(positional[0], positional.slice(1), { out, title });
+    break;
+  }
   case 'capture': {
     const usage = 'Usage: what-changed capture <file> --label <name> [--series <name>] [--format <id>]';
     const label = optionValues(rest, '--label', 1, usage);
@@ -278,6 +312,10 @@ Usage:
                                     plain JSON via structural diff)
   what-changed diff --labels <a> <b> [--series <name>] [--json]
                                     Diff two captures in the same series
+  what-changed review <base>[..<head>] [paths…] [--out <file>] [--title <text>]
+                                    Write a self-contained HTML review page of the
+                                    Markdown changes between two Git revisions
+                                    (no head = your uncommitted files)
   what-changed capture <file> --label <name> [--series <name>] [--format <id>]
                                     Save a named, point-in-time file capture
   what-changed captures [--series <name>]

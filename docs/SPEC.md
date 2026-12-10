@@ -11,9 +11,10 @@
 
 ## 0. Status & Proposed Next Steps (updated 2026-12-10)
 
-**Where things stand.** Four batches have landed through the
-Terra-implements / Sol-signs-off / Claud-orchestrates pipeline since this
-spec was drafted:
+**Where things stand.** Four batches landed through the
+Terra-implements / Sol-signs-off / Claud-orchestrates pipeline after this
+spec was drafted; Batch 5b was built directly by Claud at Tashfeen's
+request:
 
 | Batch | Landed | Contents | Tests after |
 |---|---|---|---|
@@ -21,30 +22,26 @@ spec was drafted:
 | 2 | 2026-08-13 | Relevance engine: watch facts + dependency edges, `why_it_matters`, watch/unwatch/`--only`, ignored veto (1 sign-off rejection + fix round) | 41 wc |
 | 3 | 2026-08-15 | Captured mode: `capture --label`, `captures`, `diff --labels`, replayCapture, atomic label uniqueness | 54 wc |
 | 4 | 2026-08-15 | Connector hardening: recorded fixtures, 11 behavior tests, cursor proofs — zero production changes needed | 66 wc |
+| 5b | 2026-12-10 | Review page: `review <base>[..<head>]` → self-contained HTML of Markdown changes with exportable comment checklist; Markdown line ranges in read-better; `matchBlocks`/`alignBlocks` (§4.10) | 30 rb / 100 wc |
 
 Every original P1 in §5 is now ✅ except the three items below. Both repos
 are public on GitHub (`tashfeenm/read-better`, `tashfeenm/what-changed`).
 
 **Remaining, in proposed order:**
 
-1. **Batch 5b (proposed 2026-12-10, prioritized by Tashfeen): review
-   page** — `what-changed review <base>..<head>` renders a self-contained
-   HTML page of a Markdown change set for non-technical reviewers, with
-   comments exported as a checklist. Independent of Batch 5; full brief
-   in §4.10.
-2. **Batch 5 (proposed): Jira changelog ingestion + exact-change
+1. **Batch 5 (proposed): Jira changelog ingestion + exact-change
    provenance** — one coherent brief closing the last two design-flavored
    P1s: ingest Jira's bulk changelog endpoint (upstream-native deltas
    instead of snapshot inference where available) and deep-link cards to
    the specific comment/changelog entry rather than the issue page.
-3. **Live API validation** — needs Tashfeen (GitHub PAT; later a Jira
+2. **Live API validation** — needs Tashfeen (GitHub PAT; later a Jira
    instance). All behavior is recorded-fixture-proven; one real `sync`
    closes the final credibility gap. Pairs well with recording a demo GIF.
-4. **Merkle/subtree hashes — recommend formal descope.** FOUNDING §6
+3. **Merkle/subtree hashes — recommend formal descope.** FOUNDING §6
    promises them; nothing at current file sizes needs them
    (payload-level content addressing already gives cheap no-ops). Proposal:
    amend FOUNDING to "deferred until a measured perf case", drop from P1.
-5. **Then P2 breadth**, roughly in value order: Confluence connector
+4. **Then P2 breadth**, roughly in value order: Confluence connector
    (cheap on the hardened base), CI workflows (both repos), Salesforce /
    Service Cloud connector, npm publish prep, MCP facade, dashboard,
    `store_content` redaction knob, retry/backoff, usage learning.
@@ -81,6 +78,7 @@ After finalization, the load-bearing fields are:
 | `label` | Optional codec-assigned human label. It is not part of identity or fingerprinting. `render.js:labelOf()` supplies a shape-based fallback. |
 | `meta` | Optional codec-assigned significant facts. `meta` participates in `hash`, but not content-derived `id`. |
 | Content fields | Usually `text`; alternatively `items` or `rows`. Other rendering fields include `level`, `language`, `ordered`, `panelType`, `title`, and `ids`. |
+| `lines` | Optional `[start, end]`: 1-based inclusive source line range, set by codecs that parse line-oriented text (Markdown, Batch 5b). A locator only: top-level, outside `meta` and the structural fields, so it never participates in `id` or `hash`. |
 
 `contentOf(block)` chooses comparable content in this order:
 
@@ -425,6 +423,8 @@ Frontmatter beginning with `---` and ending with `---` or `...` becomes one opaq
 
 Nested list items are flattened into the previous top-level item with `\n  - `. Indented continuation lines append to the preceding item.
 
+Every block carries `lines: [start, end]` (§2.1), counted in the original file with frontmatter included and CRLF normalized. An unterminated fence ends at the last line. A golden test pins ids and hashes to their pre-`lines` values.
+
 Known limits:
 
 - The parser is deliberately not CommonMark-complete.
@@ -729,6 +729,8 @@ Algorithm:
 
 Similarity pairing is greedy in old-block order. Ties take the first currently available new block. Edited content-derived blocks can be reported as changed, but because their IDs differ they do not participate in subsequent move detection.
 
+Since Batch 5b the matching (steps 1–8 and 10) lives in `matchBlocks(blocksA, blocksB)`, which returns `{ pairs: [{ old, new, status: 'same'|'changed', via: 'id'|'similarity' }], removed, added, moved }`. `blockDiff` is a formatter over it and its output is unchanged. `alignBlocks(blocksA, blocksB)` is a second view over the same match for full-document layout: rows in B order, `{ status: 'unchanged'|'changed'|'added'|'removed', moved, before?, after? }`, every block of A and B exactly once. A removed block sits after the row of its nearest preceding A-neighbour that survived in place (a neighbour that moved away is skipped as an anchor), or first when there is none.
+
 Special summaries cover heading retitles, task completion/counts, list length, table row count, and metadata additions/removals. Otherwise the summary is `<label> edited`, optionally with metadata detail.
 
 ### 4.4 Semantic lenses and suppression
@@ -876,6 +878,7 @@ Configuration is read from `what-changed.config.json` in the current working dir
 | `sync` | Runs configured GitHub and Jira connectors, then GC. Requires a config file. |
 | `report [--json] [--ack]` | Shows unmuted unseen deltas as cards; `--ack` marks displayed rows seen. |
 | `diff <fileA> <fileB> [--json] [--format <id>]` | Ad-hoc block or data diff. |
+| `review <base>[..<head>] [paths…] [--out <file>] [--title <text>]` | Self-contained HTML review page of the Markdown changes between two Git revisions (§4.10). Needs no config file or database. |
 | `mark-seen` | Marks every unseen database delta seen. |
 | `mute <kind\|path\|object> <pattern>` | Adds a persistent mute. |
 | `gc [--days N]` | Drops eligible aged payloads; default 30 days. |
@@ -914,123 +917,128 @@ The current fixture produces five Jira changes and three GitHub changes:
 
 No model or API token is involved.
 
-### 4.10 Review page (Batch 5b — proposed, not built)
+### 4.10 Review page (Batch 5b — built 2026-12-10)
 
 **Problem.** Writers keep docs-as-code in Git; non-technical reviewers
 (SMEs) cannot review in GitHub/GitLab and ask for a `.docx` copy — a
-second, drifting artifact. **Goal:** one self-contained HTML page,
+second, drifting artifact. **Answer:** one self-contained HTML page,
 generated from Git, that shows the rendered draft with additions, removals,
 and edits marked, lets the reviewer leave comments, and exports those
 comments as a Markdown checklist the writer works through. Git stays the
 source of truth; the page is disposable and regenerated, never maintained.
 
-**Audience and scope decisions (Tashfeen, 2026-12-10):** reviewers are
-internal; a comment checklist is sufficient (no PR-comment import, no
-server). Markdown only in v1.
+**Scope decisions (Tashfeen, 2026-12-10):** reviewers are internal; a
+comment checklist is sufficient (no PR-comment import, no server).
+Markdown only.
 
-#### 4.10.1 Findings that shape the work
+Files: `src/review/{index,git,page,html,worddiff,export}.js`,
+`src/review/client.js` (runs in the page), `src/review/styles.css`,
+`src/core/seq.js`. No new runtime dependencies.
 
-| Question | Finding | Consequence |
-|---|---|---|
-| Do markdown blocks carry source lines? | No. `src/codecs/markdown.js` drops line positions. | read-better change (R1). Safe: `fingerprint()` hashes only type, content, `meta`, and `STRUCTURAL_FIELDS`, so a new top-level field leaves ids and hashes untouched. |
-| Can read-better render HTML? | No. `render.js` renders blocks to Markdown only. | New HTML renderer in what-changed (W4), zero new runtime deps. |
-| Is `blockDiff` enough for a full-page view? | No. Ops omit unchanged blocks and carry no ids or positions. | Split matching from op formatting (W2); add alignment (W3). |
-| Inline Markdown? | Kept as raw text inside blocks (§3.3). | Renderer parses a small inline subset itself (W4). |
+#### 4.10.1 Command
 
-#### 4.10.2 Work items
+```bash
+what-changed review <base>[..<head>] [paths…] [--out <file>] [--title <text>]
+```
 
-**R1 — read-better: source line ranges.** Every block from the markdown
-codec gets `lines: [start, end]` (1-based, inclusive, original file lines,
-frontmatter included). Top-level field — never in `meta`, never added to
-`STRUCTURAL_FIELDS`. Document in §2.1 as optional, codec-provided,
-non-identity. Acceptance: ids and hashes byte-identical to pre-change for
-every markdown fixture (golden test); correct ranges for headings, fences
-(incl. unterminated), tables, lists with continuation and nested items,
-quotes, rules, multi-line paragraphs, frontmatter, CRLF input.
+| Range | Compares |
+|---|---|
+| `main` | `main` against the working tree, including files Git is not tracking yet (a brand-new draft). |
+| `main..feature` | `main` against `feature`. An empty head (`main..`) means `HEAD`. |
+| `main...feature` | The merge base of the two against `feature` — the pull-request view. |
 
-**W1 — Git input.** `src/review/git.js`. Resolve refs with
-`git rev-parse --verify <ref>^{commit}`; list files with
-`git diff --name-status -M <base> [<head>] -- <paths…>`, keep
-`.md`/`.markdown`; read content with `git show <ref>:<path>`, or the
-filesystem when head is the working tree. All git calls via
-`execFileSync` with an argument array (no shell); refs beginning with `-`
-rejected; `--` always separates paths. Statuses: modified, added (all
-blocks added), deleted (all removed), renamed (diffed old→new, labelled
-"renamed from …"). Not a Git repo / bad ref / no matching files → clear
-error, non-zero exit.
+Only `.md`/`.markdown` files are included. Default `--out` is
+`review-<baseShort>-<headShort|wt>.html` in the current directory; default
+title is the repository folder name. `SOURCE_DATE_EPOCH` fixes the
+generation time, making output byte-reproducible. The command prints file
+and change counts and the output path. No reviewable Markdown changes, an
+unknown revision, running outside a repository, or an unwritable output
+path exit 1 with a one-line `review: …` message.
 
-**W2 — Refactor `blockDiff` into match + format.** Extract
-`matchBlocks(a, b)` → `{ pairs: [{ old, new, status: 'same'|'changed' }], moved: Set<newId>, removed, added }`
-using the existing logic unchanged (same-id/different-hash, similarity
-re-pairing ≥ 0.4 for content ids, LCS moves). `blockDiff` becomes a
-formatter over it. Acceptance: every existing test and fixture golden pair
-produces identical ops.
+#### 4.10.2 Git input (`git.js`)
 
-**W3 — `alignBlocks(a, b)`.** Ordered rows for page layout, in B order,
-each `{ status: 'unchanged'|'changed'|'added'|'removed'|'moved', before?, after? }`
-(`moved` may coexist with `changed`). A removed block is placed directly
-after the row holding its nearest preceding A-neighbour that survived
-(file start if none). Properties tested: every block of A and B appears
-exactly once; identical inputs → all `unchanged`; deterministic.
+Every Git call is `execFileSync('git', [...])` — an argument array, no
+shell. Revisions are rejected if they start with `-` or contain a newline,
+then resolved with `rev-parse --verify --quiet --end-of-options <ref>^{commit}`;
+`--` always separates revisions from pathspecs, so neither can be read as
+an option. Files come from `diff --name-status -M -z` (plus
+`ls-files --others --exclude-standard` in working-tree mode); content from
+`git show <sha>:<path>` or the filesystem. Statuses: modified, added,
+deleted, renamed (diffed old→new and labelled "Renamed from …"); copies
+count as added. An unmerged Markdown file (a merge in progress) stops the
+review with a message naming it, rather than producing an incomplete page. In working-tree mode only
+plain files are read: a symlink is never followed, because the page is
+made to be sent to someone else.
 
-**W4 — HTML renderer.** `src/review/html.js`, no new runtime deps.
-- Blocks: heading, paragraph, code, quote, list (flattened nested items
-  re-indented from the `\n  - ` convention), tasks (checkbox glyphs,
-  not inputs), table, rule, frontmatter (collapsed `<details>` "Page
-  metadata").
-- Inline subset: code spans, links, `**strong**`, `*em*`/`_em_`, images
-  as `[image: alt]` text (relative images cannot resolve in a standalone
-  file). Escape first, then format. Raw HTML in Markdown is shown as
-  escaped text. Link targets allowed: `http(s):`, `mailto:`, `#…`,
-  relative paths; anything else (`javascript:`, `data:` …) renders as
-  plain text.
-- Changed prose blocks (paragraph, heading, quote): word diff (W5) shown
-  as `<ins>`/`<del>`. Lists/tasks: item-level LCS; unpaired items
-  shown added/removed, paired-but-different items word-diffed. Tables:
-  same row count → cell-level highlights; otherwise old table struck
-  through, new table marked added. Code: line-level diff.
-- Moved blocks: badge "Moved" at the new position.
-- Not colour-only: `<ins>` underlined, `<del>` struck through, plus
-  visually hidden "Added:" / "Removed:" text for screen readers.
+#### 4.10.3 Layout and fine-grained diffs
 
-**W5 — Word diff.** `wordDiff(before, after)` → runs of
-`{ op: 'same'|'ins'|'del', text }`. Tokenizer keeps inline constructs
-atomic (a link, code span, or emphasis run is one token) so markup is never
-split across `<ins>`/`<del>`; otherwise words, whitespace, punctuation.
-Concatenating `same+del` reproduces `before` and `same+ins` reproduces
-`after` exactly. Above 2,000 tokens a side, fall back to whole-block
-before/after.
+Each file's two versions are parsed with the markdown codec and laid out by
+`alignBlocks` (§4.3). A modified file whose blocks did not change (spacing
+or re-wrapping only) is left out and named in the page footer.
 
-**W6 — Page and comments.**
-- Single file: inline CSS and JS, no network requests. CSP meta:
-  `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-…'`
-  (hash computed at build), `img-src` absent.
-- Header: title (`--title`, default repo name), base→head short SHAs and
-  head commit subject (or "working tree"), generation time, counts per
-  status. Legend. Side panel: files → changed blocks by label, as jump
-  links. Toggle "Show only changes" collapses unchanged runs into an
-  expandable "N unchanged blocks" row. Print stylesheet.
-- Every rendered block, removed ones included, has a "Comment" button.
-  If the reviewer has text selected inside that block, the selection is
-  attached as a quote. Reviewer name asked once.
-- Comments persist in `localStorage` under a review id
-  (`sha256(baseSha + headSha + paths)`), so reopening the same file
-  restores them. Footer note: comments live only in this browser until
-  sent.
-- Export: "Copy comments" (clipboard) and "Download comments (.md)",
-  each showing the count. `beforeunload` warning when there are comments
-  added since the last export.
-- Block metadata (file, lines, nearest preceding heading, status) is
-  embedded as `<script type="application/json">` with `<` escaped as
-  `<`.
-- The export formatter is a pure function in `src/review/export.js`,
-  unit-tested in Node and embedded in the page via `Function.prototype.toString`.
+| Block | How an edit is shown |
+|---|---|
+| Paragraph, heading, quote | Word diff (`worddiff.js`). Inline constructs are atomic tokens — a link, code span, image, or emphasis run is never split across a mark. Whitespace shape is ignored (a reflow is not an edit). Above 2,000 tokens a side it falls back to whole-text before/after. |
+| Code, frontmatter | Line diff; a removed and an added line that resemble each other collapse into one line with the differing words marked. |
+| List, task list | Item diff; resembling items pair into one edited item, including nested items and task state. |
+| Table | Row diff; rows pair by equal first cell or resemblance, and paired rows mark the cells that changed. |
+| Any | A "Formatting changed" note for heading level, code language, or bulleted↔numbered. |
+
+"Resemble" is the block differ's word-set Jaccard ≥ 0.4. Moved blocks carry
+a "Moved" badge at their new position.
+
+#### 4.10.4 Rendering and the security envelope (`html.js`, `page.js`)
+
+- Escape-first: all document text passes through `esc()`; the only markup
+  on the page is what the renderer writes. Raw HTML in Markdown is shown
+  as text (`<br>` alone is honoured as a line break).
+- Inline subset: code spans, links, autolinks, strong, emphasis,
+  strikethrough, backslash escapes. Images render as an `[image: alt]`
+  placeholder.
+- Only `http(s):` and `mailto:` links are live (`target="_blank"
+  rel="noopener noreferrer"`). Relative links and `#anchors` have nowhere
+  to go in a single file opened from disk and render as dotted text with
+  the target in a tooltip; every other scheme is plain text.
+- One file, no network requests. Content-Security-Policy:
+  `default-src 'none'; style-src 'sha256-…'; script-src 'sha256-…';
+  base-uri 'none'; form-action 'none'` — the hashes are of the single
+  inline stylesheet and script, so there is no `unsafe-inline`; the page
+  uses no inline `style=` or `on…=` attributes.
+- Block metadata is embedded as `<script type="application/json">` with
+  `<`, `>`, `&`, U+2028 and U+2029 escaped.
+- Not colour-only: `<ins>` is underlined, `<del>` struck through, each
+  with visually hidden "Added:" / "Removed:" text; every changed block has
+  a text badge and an `aria-label`.
+
+#### 4.10.5 Page and comments (`client.js`, `export.js`)
+
+- Header: title, base → head with short SHAs and head commit subject (or
+  "working tree"), generation time, counts, a one-line legend. Side panel
+  of jump links to every changed block. "Show only changes" collapses runs
+  of unchanged blocks behind a "Show N unchanged blocks" button; headings
+  never collapse, so the outline stays visible. Dark mode and a print
+  stylesheet.
+- Every block, removed ones included, has a Comment button. Text selected
+  inside the block is attached as a quote. Comments can be edited and
+  deleted; all reviewer text is inserted with `textContent`.
+- Comments and the reviewer's name persist in `localStorage` under a
+  review id — a hash of both revisions and every file's before/after
+  content. Regenerating the same review finds the comments again; a new
+  draft starts clean rather than pinning old comments to different text.
+  If storage is unavailable the page says so and warns before the tab
+  closes; with working storage it does not nag.
+- "Send comments back" opens a dialog with the checklist, a Copy button,
+  and a Download (`review-comments-<name>-<date>.md`) button. Nothing is
+  sent anywhere.
+- `formatComments` is one pure function, unit-tested in Node and embedded
+  in the page from its own source, so the two cannot drift.
 
 Export format:
 
 ```markdown
 # Review comments: <title>
-Reviewer: <name> · <date> · <baseSha> → <headSha|working tree>
+
+Reviewer: <name> · <date> · <baseShort> → <headShort|working tree>
 
 ## docs/install.md
 - [ ] L42–45 · §Prerequisites · changed: Port should be 8443, not 8080.
@@ -1038,44 +1046,40 @@ Reviewer: <name> · <date> · <baseSha> → <headSha|working tree>
 - [ ] base L71 · §Upgrade · removed: Please keep this warning.
 ```
 
-Lines come from head; removed blocks cite base lines, prefixed `base`.
+Lines are from the head version; removed blocks cite base lines, prefixed
+`base`. `§` is the nearest preceding heading in the block's own version
+(the old document's outline for removed blocks). Comments are ordered as on
+the page.
 
-**W7 — CLI and skill.**
-`what-changed review <base>[..<head>] [paths…] [--out <file>] [--title <text>]`.
-Omitted head = working tree (git-diff semantics). Default `--out`:
-`review-<baseShort>-<headShort|wt>.html`. Prints the output path and
-counts. `SOURCE_DATE_EPOCH` overrides the generation time, so output is
-byte-deterministic in tests. SKILL.md gains a "make a review copy" section.
-Command name and default filename are proposals; Tashfeen owns naming.
+#### 4.10.6 Verification
 
-#### 4.10.3 Acceptance tests
+`test/review.test.js` (34 tests): alignment properties and agreement with
+`blockDiff`; `diffSeq`; word-diff reconstruction, atomic inline tokens,
+size cap; renderer output per block type; hostile content (`<script>`,
+event handlers, `javascript:`/`data:` links, attribute-breaking quotes,
+`</script>` in text) checked against a tag-and-attribute allowlist; CSP
+hashes match the emitted style and script; no external references;
+deterministic output; block metadata and line ranges; export format;
+Git input on temporary repositories (all statuses, working tree,
+untracked, symlinks, merge conflicts, merge base, subdirectory pathspecs, option-injection
+attempts);
+CLI success and error paths. `read-better/test/markdown.test.js` covers
+line ranges and the id/hash golden.
 
-- R1 golden ids/hashes; line ranges per block type.
-- W2 identical ops on all existing tests and golden pairs.
-- W3 coverage, placement, and determinism properties.
-- W5 reconstruction property; atomic inline tokens; size-cap fallback.
-- W4/W6 security: `<script>`, `</script>` inside code and JSON data,
-  `javascript:` links, raw HTML, attribute-breaking quotes — all inert;
-  CSP present and matching the script hash; no `src=`/`href=` to an
-  external origin except author-written `<a>` links.
-- W1 temporary-repo fixture: modified, added, deleted, renamed, non-md
-  ignored, working-tree mode, path with spaces, bad ref, `-`-prefixed ref
-  rejected, outside a repo.
-- W6 export formatter: grouping by file, line ranges, base-line removed
-  case, quotes, empty export.
-- W7 CLI usage errors; deterministic output under `SOURCE_DATE_EPOCH`.
-- Manual: open the generated page in a browser, add, reload, and export
-  comments.
+Checked by hand in Chromium on 2026-12-10: no CSP violations or console
+errors; comments add, edit, delete, survive reload and regeneration;
+selection quoting; copy; download; only-changes toggle.
 
-#### 4.10.4 Out of scope for v1
+#### 4.10.7 Limits and what is out of scope
 
-PR-comment import; hosted or shared live comments; formats other than
-Markdown (MDX, AsciiDoc, RST); resolving includes, snippets, or variables;
-relative images; CommonMark completeness. The markdown codec's existing
-limits (§3.3: setext headings, indented code, HTML blocks, flattened
-nesting, renumbered ordered lists) show up as rendering-fidelity limits
-in the page. If reviewers hit them, the follow-up is a codec-fidelity
-batch, weighed against the zero-dependency stance.
+- The markdown codec's limits (§3.3) are the page's rendering limits:
+  setext headings, indented code blocks, HTML blocks, and deep list
+  nesting are not interpreted; ordered lists renumber from 1.
+- A short block that was mostly rewritten falls below the pairing
+  threshold and shows as one removal plus one addition.
+- Not built: PR-comment import; hosted or shared live comments; formats
+  other than Markdown (MDX, AsciiDoc, RST); resolving includes, snippets,
+  or variables; displaying images.
 
 ## 5. Status ledger
 
@@ -1162,7 +1166,7 @@ This framework adds exact provenance, transactional ingestion, fingerprint compl
 
 | Feature | Priority | Required result |
 |---|---:|---|
-| Review page (Batch 5b) | P1 (proposed) | §4.10: `review` verb, Markdown line ranges in read-better, aligned block view, word diff, self-contained HTML with exportable comment checklist. |
+| Review page (Batch 5b) | ✅ | Built 2026-12-10 (§4.10): `review` verb, Markdown line ranges in read-better, `matchBlocks`/`alignBlocks`, word/line/item/row diffs, self-contained hash-CSP HTML, exportable comment checklist. `test/review.test.js` (34 tests). Reviewed once by Codex `gpt-5.6-sol` (high) on 2026-12-10: pass, two medium findings (unmerged files dropped silently; removed blocks filed under the wrong section), both fixed. |
 | Confluence connector | P2 | Cursor-paginated tracked pages and historical ADF body comparison. |
 | Salesforce connector | P2 | Service Cloud Cases first; Connected App plus OAuth device flow. |
 | Tracked Figma connector | P2 | File/version acquisition, node/version provenance, and cursor strategy. |
@@ -1220,7 +1224,7 @@ Audit execution results:
 | Test file | Claims covered |
 |---|---|
 | `read-better/test/codec.test.js` | ADF blocks, inline marks, Jira wrapper, compact render, JSON fallback, malformed JSON, ID/hash contract. |
-| `read-better/test/markdown.test.js` | Hint-gating, block shapes, task/table parsing, frontmatter, shared rendering. |
+| `read-better/test/markdown.test.js` | Hint-gating, block shapes, task/table parsing, frontmatter, shared rendering, source line ranges, id/hash golden. |
 | `read-better/test/outline.test.js` | Shape-only output, scan cap, optional keys, domains, samples, RFC 6901 access/errors. |
 | `read-better/test/structured.test.js` | Figma native identity/tree render; OpenAPI JSON/YAML detection, metadata, render. |
 | `read-better/test/a11y.test.js` | A11y YAML detection, role/depth/children metadata, generic-YAML refusal, tree render. |
@@ -1228,6 +1232,7 @@ Audit execution results:
 | `what-changed/test/blockdiff.test.js` | Block edits/adds/removes, no-op, native hash change, same-hash stability, LCS moves. |
 | `what-changed/test/core.test.js` | Canonicalization, JSON diff, identity arrays, content no-op, lenses, seen baseline, kind mute, ADF field differ, GC. |
 | `what-changed/test/diff-files.test.js` | Markdown/Figma/OpenAPI golden diffs, document/data routing, mixed-format refusal, YAML value diff. |
+| `what-changed/test/review.test.js` | Review page (§4.10.6): alignment, fine-grained diffs, escape-first rendering, CSP envelope, comment export, Git input, `review` CLI. |
 
 There are no automated tests for live connector fetching, pagination, cursors, cards, digest rendering, CLI argument handling, labels, path/object mutes, or `snapshotByLabel()`.
 
